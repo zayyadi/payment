@@ -1,12 +1,12 @@
 name: AI Code Review
 
-# Runs on pull requests. `pull_request_target` gives the workflow the base
-# branch's trusted workflow file and token permissions even for fork PRs.
-# IMPORTANT: this workflow NEVER checks out or executes the PR branch. It only
-# reads the diff through the GitHub API, sends it to the model, and posts a
-# review. Do not add steps that run PR code here — CI does that separately.
+# Runs on pull requests. Uses the standard `pull_request` event (not
+# pull_request_target): same-repo PRs get the write token and repository
+# secrets, while fork PRs get a read-only token and no secrets (so the check
+# skips them with a warning). The script only reads the PR diff through the
+# API, sends it to the model, and posts a review; it never approves or merges.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
 # Cancel superseded reviews when a PR is updated.
@@ -17,7 +17,6 @@ concurrency:
 permissions:
   contents: read
   pull-requests: write
-  models: read
 
 jobs:
   ai-review:
@@ -26,26 +25,46 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout trusted base revision
+      - name: Checkout pull request
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
 
       # Configuration:
-      #   No secret required if GitHub Models is available to the token above.
-      #   Better results: add a repository secret OPENAI_API_KEY or
-      #   ANTHROPIC_API_KEY and the script will pick it up automatically.
+      #   Add a repository secret OPENAI_API_KEY or ANTHROPIC_API_KEY
+      #   (Settings -> Secrets and variables -> Actions). Without one, the
+      #   review is skipped with a warning instead of failing the PR.
       #   Optional repository variables:
-      #     AI_REVIEW_PROVIDER   auto | openai | anthropic | github-models
+      #     AI_REVIEW_PROVIDER   auto | openai | anthropic
       #     AI_REVIEW_MODEL      provider model name
       #     AI_REVIEW_FAIL_ON    high (default) | critical | medium | low | none
       # See docs/AI_CODE_REVIEW.md.
+      - name: Check AI provider configuration
+        id: provider
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AI_REVIEW_API_KEY: ${{ secrets.AI_REVIEW_API_KEY }}
+        run: |
+          if [ -n "$OPENAI_API_KEY" ] || [ -n "$ANTHROPIC_API_KEY" ] || [ -n "$AI_REVIEW_API_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=AI code review skipped::No AI provider key is configured. Add OPENAI_API_KEY or ANTHROPIC_API_KEY under Settings -> Secrets and variables -> Actions. See docs/AI_CODE_REVIEW.md."
+            {
+              echo "## AI code review skipped"
+              echo ""
+              echo "No AI provider key is configured. Add \`OPENAI_API_KEY\` or \`ANTHROPIC_API_KEY\` as a repository secret to enable automated review."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Run AI code review
+        if: steps.provider.outputs.enabled == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AI_REVIEW_API_KEY: ${{ secrets.AI_REVIEW_API_KEY }}
           AI_REVIEW_PROVIDER: ${{ vars.AI_REVIEW_PROVIDER }}
           AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL }}
           AI_REVIEW_FAIL_ON: ${{ vars.AI_REVIEW_FAIL_ON || 'high' }}

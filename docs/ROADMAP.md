@@ -618,8 +618,8 @@ See [`CHANGELOG.md`](./CHANGELOG.md) for the most recent additions.
   `psp.Client` seam with no domain changes. A real second provider can be added
   the same way.
 - ✅ Automated AI code review on pull requests (`.github/workflows/ai-review.yml`
-  + `scripts/ai_review.py`, with unit tests in CI). Supports OpenAI, Anthropic
-  and GitHub Models; posts inline findings and fails on high/critical issues.
+  + `scripts/ai_review.py`, with unit tests in CI). Supports OpenAI and
+  Anthropic keys; posts inline findings and fails on high/critical issues.
   See [`AI_CODE_REVIEW.md`](./AI_CODE_REVIEW.md).
 
 ---

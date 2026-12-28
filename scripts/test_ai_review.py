@@ -189,16 +189,13 @@ class ProviderTests(unittest.TestCase):
         provider, _, key, _ = ai_review.resolve_provider({"ANTHROPIC_API_KEY": "sk-a"})
         self.assertEqual((provider, key), ("anthropic", "sk-a"))
 
-        provider, _, key, base = ai_review.resolve_provider(
-            {"GITHUB_TOKEN": "ghs_x", "AI_REVIEW_PROVIDER": "github-models"}
-        )
-        self.assertEqual(provider, "github-models")
-        self.assertEqual(key, "ghs_x")
-        self.assertIn("models.github.ai", base)
-
     def test_resolve_provider_requires_key(self):
         with self.assertRaises(ai_review.AIReviewError):
             ai_review.resolve_provider({"AI_REVIEW_PROVIDER": "openai"})
+        with self.assertRaises(ai_review.AIReviewError):
+            ai_review.resolve_provider({})
+        with self.assertRaises(ai_review.AIReviewError):
+            ai_review.resolve_provider({"AI_REVIEW_PROVIDER": "github-models"})
 
     def test_call_openai_request_and_parse(self):
         captured = {}
@@ -263,7 +260,7 @@ class RunFlowTests(unittest.TestCase):
             "draft": False,
             "labels": [],
             "user": {"login": "u"},
-            "head": {"sha": "abc123", "ref": "feat"},
+            "head": {"sha": "abc123", "ref": "feat", "repo": {"full_name": "zayyadi/payment"}},
             "base": {"ref": "main"},
         }
         fake_github.files.return_value = [
@@ -306,6 +303,36 @@ class RunFlowTests(unittest.TestCase):
         fake_github = mock.MagicMock()
         fake_github.pull_request.return_value = {"number": 42, "draft": True}
         with mock.patch.object(ai_review, "GitHub", return_value=fake_github):
+            rc = ai_review.run(env)
+        self.assertEqual(rc, 0)
+        fake_github.post_review.assert_not_called()
+
+    def test_fork_pr_does_not_attempt_to_comment(self):
+        env = self._env()
+        fake_github = mock.MagicMock()
+        fake_github.pull_request.return_value = {
+            "number": 42,
+            "title": "Fork change",
+            "body": "",
+            "draft": False,
+            "labels": [],
+            "user": {"login": "outside"},
+            "head": {"sha": "abc", "ref": "fork", "repo": {"full_name": "someone/payment"}},
+            "base": {"ref": "main"},
+        }
+        fake_github.files.return_value = [
+            {
+                "filename": "README.md",
+                "status": "modified",
+                "patch": "@@ -1 +1 @@\n-a\n+b\n",
+                "additions": 1,
+                "deletions": 1,
+            }
+        ]
+        model_out = json.dumps({"summary": "ok", "findings": []})
+        with mock.patch.object(ai_review, "GitHub", return_value=fake_github), mock.patch.object(
+            ai_review, "call_model", return_value=model_out
+        ), mock.patch.object(ai_review, "read_agents_md", return_value="rules"):
             rc = ai_review.run(env)
         self.assertEqual(rc, 0)
         fake_github.post_review.assert_not_called()
