@@ -6,6 +6,29 @@ someone who wants to understand the code, not just the diff.
 
 ---
 
+## 2026-12-28 (M1) — Parallel correct PINs no longer lock
+
+### Summary
+Six or more payments approved at the same moment with the correct PIN could get one
+refused as `pin_locked`, and one wrong PIN among them could lock the PIN early.
+Attempts were counted in one transaction and cleared in another, so correct ones
+piled up in between.
+
+### Code changes, file by file
+| File | Change |
+|---|---|
+| `internal/approvals/store_pg.go` | `tryPIN` counts, checks and records the outcome in one transaction. Replaces `countPINAttempt`, `resetPINAttempts` and `lockPIN`. |
+| `internal/approvals/approvals.go` | `checkPIN` uses it. The 5-try limit and the order in ADR 0016 §4 are unchanged. |
+
+### How to verify
+`TestParallelCorrectPINsDoNotLock` and `TestPINLifecycle` (`internal/api`, integration).
+
+### Outstanding
+A waiting attempt holds a database connection. The limit of 10 attempts an hour per
+user bounds this.
+
+---
+
 ## 2026-12-28 (M1) — PIN reset (ADR 0016 §5)
 
 ### Summary

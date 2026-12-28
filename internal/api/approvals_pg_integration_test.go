@@ -446,3 +446,42 @@ func TestKYCLeavesNoRecoverableHash(t *testing.T) {
 	}
 	assert.Zero(t, e.count(t, `SELECT count(*) FROM idempotency_keys`))
 }
+
+// Correct PINs sent at the same moment must not add up to a lockout, on their own
+// or together with a single wrong one.
+func TestParallelCorrectPINsDoNotLock(t *testing.T) {
+	e := newApEnv(t, approvals.Config{PINOnlyDailyCap: 1_000_000})
+	ngo := e.user(t, "ngozi", false, 1_000_000)
+	e.user(t, "bola", true, 0)
+	status, out := e.do(t, ngo, "POST", "/v1/me/pin", "", `{"pin":"194726"}`, nil)
+	require.Equal(t, http.StatusNoContent, status, out)
+	body := transferBody("bola", 100)
+	for _, wrong := range []int{0, 1} {
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		results := map[string]int{}
+		for i := range 20 {
+			code := "194726"
+			if i < wrong {
+				code = "111222"
+			}
+			idem := fmt.Sprintf("parallel-%d-%04d", wrong, i)
+			h := pin(t, ngo, e.challenge(t, ngo, "TRANSFER", idem, body), code)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				status, out := e.do(t, ngo, "POST", "/v1/transfers", idem, body, h)
+				mu.Lock()
+				defer mu.Unlock()
+				results[fmt.Sprint(status, out["error"])]++
+			}()
+		}
+		wg.Wait()
+		want := map[string]int{"201<nil>": 20 - wrong}
+		if wrong > 0 {
+			want["403wrong_pin"] = wrong
+		}
+		assert.Equal(t, want, normalise(results))
+	}
+	assert.Zero(t, e.count(t, `SELECT count(*) FROM users WHERE pin_locked_at IS NOT NULL`))
+}

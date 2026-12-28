@@ -515,33 +515,14 @@ func (s *Service) ChangePIN(ctx context.Context, userID, deviceID, idemKey, newP
 	return s.store.changePIN(ctx, auth, deviceID, hash, s.now())
 }
 
-// checkPIN counts the attempt before checking it, so parallel guesses cannot all
-// see a low count, and locks the PIN after MaxPINAttempts wrong tries.
+// checkPIN checks a PIN and locks it after MaxPINAttempts wrong tries.
 func (s *Service) checkPIN(ctx context.Context, userID, deviceID, pin string) error {
 	if s.cfg.PINLimiter != nil && !s.cfg.PINLimiter.Allow(userID) {
 		return ErrRateLimited
 	}
-	attempt, hash, err := s.store.countPINAttempt(ctx, userID)
-	if err != nil {
-		return err
-	}
-	if attempt > MaxPINAttempts {
-		return ErrPINLocked // a parallel guess already used the last attempt
-	}
-	err = identity.VerifyPassword(hash, pin)
-	if err == nil {
-		return s.store.resetPINAttempts(ctx, userID)
-	}
-	if !errors.Is(err, identity.ErrPasswordMismatch) {
-		return err
-	}
-	if attempt == MaxPINAttempts {
-		if err := s.store.lockPIN(ctx, userID, deviceID, s.now()); err != nil {
-			return err
-		}
-		return ErrPINLocked
-	}
-	return WrongPINError{AttemptsLeft: MaxPINAttempts - attempt}
+	return s.store.tryPIN(ctx, userID, deviceID, s.now(), func(hash string) error {
+		return identity.VerifyPassword(hash, pin)
+	})
 }
 
 // validatePIN requires six ASCII digits that are not one repeated digit, a
