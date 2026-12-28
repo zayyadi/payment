@@ -1,0 +1,45 @@
+# Local development stack. Engine-agnostic: works with Podman and Docker.
+#   podman compose -f docker-compose.yml up --build -d
+#   docker compose -f docker-compose.yml up --build -d
+# The app waits for Postgres to pass its healthcheck before starting.
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: payments-postgres
+    environment:
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: payments
+      POSTGRES_DB: payments
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payments -d payments"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: payments-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: development
+      HTTP_ADDR: ":8080"
+      DATABASE_URL: postgres://payments:payments@postgres:5432/payments?sslmode=disable
+      LOG_LEVEL: debug
+      MIGRATE_ON_START: "true"
+      PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY:-}
+      PAYSTACK_BASE_URL: https://api.paystack.co
+      OUTBOX_POLL_INTERVAL: 1s
+      OUTBOX_BATCH_SIZE: "100"
+    ports:
+      - "8080:8080"
+
+volumes:
+  pgdata:

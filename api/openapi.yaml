@@ -1,0 +1,1212 @@
+openapi: 3.0.3
+info:
+  title: NGN Wallet & P2P Payments API
+  version: 0.1.0
+  description: >
+    Wallet + P2P platform. Internal P2P transfers settle instantly with no PSP
+    on the hot path. Top-ups and withdrawals go through Paystack. Unknown PSP
+    outcomes surface as AWAITING_CONFIRMATION, never as a guessed FAILED.
+
+servers:
+  - url: http://localhost:8080
+    description: Local development
+
+tags:
+  - name: health
+  - name: auth
+  - name: payments
+  - name: admin
+  - name: webhooks
+
+# Every /v1 route requires a bearer token except the auth endpoints and the PSP
+# webhook, which override this with `security: []`.
+security:
+  - bearerAuth: []
+
+paths:
+  /healthz:
+    get:
+      tags: [health]
+      security: []
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+
+  /readyz:
+    get:
+      tags: [health]
+      security: []
+      summary: Readiness probe
+      responses:
+        "200":
+          description: Service is ready to accept traffic
+
+  /v1/auth/register:
+    post:
+      tags: [auth]
+      security: []
+      summary: Register a new account and issue a session token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: Account created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "409":
+          description: Handle, email or phone already registered
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /v1/auth/login:
+    post:
+      tags: [auth]
+      security: []
+      summary: Log in by email, phone or @handle
+      description: >
+        With device_id or device (plus nonce and signature) this is the mobile
+        app's device login (ADR 0015): 200 with a TokenPair on the active
+        device, 202 with an Enrollment for a new phone. Without them it is the
+        legacy password-only login.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Authenticated; a bearer token is returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "401":
+          description: Invalid credentials
+
+  /v1/auth/signup/start:
+    post:
+      tags: [auth]
+      security: []
+      summary: Send a signup code to a Nigerian mobile number (ADR 0015)
+      description: >
+        Accepts 0801…, 801…, 234801… or +234 801…. Answers 202 the same way for
+        every number: a number that already has an account gets an "already
+        has an account" SMS instead of a code, and its otp_id never verifies.
+        Limits: 3 codes per number per 15 minutes, 10 per day, and a global
+        daily SMS budget.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              properties:
+                phone: { type: string, example: "0801 234 5678" }
+      responses:
+        "202":
+          description: Code sent (or notice sent)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  otp_id: { type: string }
+                  expires_in: { type: integer, description: "Seconds until the code expires (300)" }
+        "422":
+          description: invalid_phone
+        "429":
+          description: rate_limited
+        "501":
+          description: signup_unavailable (no SMS provider configured)
+        "503":
+          description: sms_unavailable (daily SMS budget exhausted)
+
+  /v1/auth/signup/verify:
+    post:
+      tags: [auth]
+      security: []
+      summary: Check the SMS code and get a signup token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [otp_id, code]
+              properties:
+                otp_id: { type: string }
+                code: { type: string, example: "123456" }
+      responses:
+        "200":
+          description: Phone verified; the token is valid for 15 minutes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  signup_token: { type: string }
+        "422":
+          description: invalid_code (wrong, unknown, used or expired)
+        "429":
+          description: too_many_attempts (5 wrong codes lock the challenge)
+
+  /v1/auth/signup/complete:
+    post:
+      tags: [auth]
+      security: []
+      summary: Create the account with its first device
+      description: >
+        Creates the user (phone verified, no email), registers the phone's
+        device key and optional biometric approval key (base64 SPKI DER,
+        ECDSA P-256) as the account's one active device, and returns a
+        15-minute access token and a 30-day refresh token bound to it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [signup_token, handle, password, device]
+              properties:
+                signup_token: { type: string }
+                handle: { type: string, example: "ada" }
+                password: { type: string, minLength: 8, maxLength: 128 }
+                device:
+                  type: object
+                  required: [public_key, platform]
+                  properties:
+                    public_key: { type: string }
+                    approval_public_key: { type: string }
+                    platform: { type: string, enum: [ANDROID, IOS] }
+                    model: { type: string, maxLength: 64 }
+      responses:
+        "201":
+          description: Account created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPair"
+        "401":
+          description: invalid_signup_token (malformed, tampered or expired)
+        "409":
+          description: handle_taken or phone_taken
+        "422":
+          description: invalid_handle, invalid_password or invalid_device.*
+
+  /v1/auth/nonce:
+    get:
+      tags: [auth]
+      security: []
+      summary: Single-use nonce (60 s) for device login, refresh and enrollment
+      responses:
+        "200":
+          description: Nonce issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  nonce: { type: string }
+                  expires_at: { type: string, format: date-time }
+
+  /v1/auth/refresh:
+    post:
+      tags: [auth]
+      security: []
+      summary: Rotate a refresh token (device-signed; see docs/API.md)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token, device_id, nonce, signature]
+              properties:
+                refresh_token: { type: string }
+                device_id: { type: string }
+                nonce: { type: string }
+                signature: { type: string, description: 'Device key over "refresh/v1\n<device_id>\n<nonce>\n<hex sha256(refresh_token)>"' }
+      responses:
+        "200":
+          description: New token pair
+        "401":
+          description: invalid_refresh_token, refresh_token_reused (login revoked), invalid_nonce or device_proof_required
+
+  /v1/auth/logout-all:
+    post:
+      tags: [auth]
+      summary: Revoke every session and refresh token of the caller
+      responses:
+        "204":
+          description: All sessions revoked
+
+  /v1/me:
+    get:
+      tags: [auth]
+      summary: The caller's profile and wallet balance
+      responses:
+        "200":
+          description: Profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: "#/components/schemas/User" }
+                  balance_kobo: { type: integer, format: int64 }
+                  device_id: { type: string }
+                  approval:
+                    type: object
+                    description: Present on device sessions
+                    properties:
+                      pin_set: { type: boolean }
+                      pin_locked: { type: boolean }
+                      pin_setup_open: { type: boolean }
+                      approval_key: { type: boolean }
+
+  /v1/approvals:
+    post:
+      tags: [approvals]
+      summary: Get a challenge to approve one action (device session, ADR 0016)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApprovalRequest" }
+      responses:
+        "200":
+          description: The live challenge
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalChallenge" }
+        "403":
+          description: security_hold or device_session_required
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          description: too_many_approvals
+
+  /v1/me/pin:
+    post:
+      tags: [approvals]
+      summary: Set the first PIN, within 30 minutes of signup or enrollment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin]
+              properties:
+                pin: { type: string, pattern: "^[0-9]{6}$" }
+      responses:
+        "204":
+          description: PIN set
+        "403":
+          description: pin_setup_closed
+        "409":
+          description: pin_already_set
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+    put:
+      tags: [approvals]
+      summary: Change the PIN with a PIN_CHANGE approval
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/ApprovalId"
+        - $ref: "#/components/parameters/ApprovalSignature"
+        - $ref: "#/components/parameters/ApprovalPin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_pin]
+              properties:
+                new_pin: { type: string, pattern: "^[0-9]{6}$" }
+      responses:
+        "204":
+          description: PIN changed
+        "403":
+          description: Approval missing, invalid or expired; wrong_pin; pin_locked; security_hold
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /v1/me/pin/reset:
+    post:
+      tags: [approvals]
+      summary: Start resetting a locked or forgotten PIN; checks the password and texts a code
+      description: Cancels any earlier open reset. Device sessions only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string, format: password }
+      responses:
+        "200":
+          description: The open reset
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PINReset"
+        "403":
+          description: wrong_password; security_hold; device_session_required
+        "429":
+          description: too_many_approvals (password checks); rate_limited (SMS codes)
+
+  /v1/me/pin/reset/{id}:
+    get:
+      tags: [approvals]
+      summary: PIN reset status (poll while waiting for liveness)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The reset, in any state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PINReset"
+        "404":
+          description: pin_reset_invalid
+
+  /v1/me/pin/reset/{id}/otp:
+    post:
+      tags: [approvals]
+      summary: Submit the SMS code for a PIN reset
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, pattern: "^[0-9]{6}$" }
+      responses:
+        "200":
+          description: The reset, with the remaining steps
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PINReset"
+        "404":
+          description: pin_reset_invalid
+        "422":
+          description: invalid_code
+        "429":
+          description: too_many_attempts
+
+  /v1/me/pin/reset/{id}/complete:
+    post:
+      tags: [approvals]
+      summary: Set the new PIN once every step is done
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_pin]
+              properties:
+                new_pin: { type: string, pattern: "^[0-9]{6}$" }
+      responses:
+        "204":
+          description: PIN changed and unlocked
+        "403":
+          description: security_hold
+        "404":
+          description: pin_reset_invalid
+        "409":
+          description: pin_reset_incomplete
+        "422":
+          description: weak_pin
+
+  /v1/devices/{id}/approval-key:
+    put:
+      tags: [approvals]
+      summary: Replace the approval key with an APPROVAL_KEY approval (PIN)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/ApprovalId"
+        - $ref: "#/components/parameters/ApprovalSignature"
+        - $ref: "#/components/parameters/ApprovalPin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public_key]
+              properties:
+                public_key: { type: string, description: base64 SPKI P-256 }
+      responses:
+        "204":
+          description: Key replaced; PIN-only limits apply for 24 hours
+        "403":
+          description: Approval missing, invalid or expired; wrong_pin; pin_locked; security_hold
+
+  /v1/devices/enrollments/{id}:
+    get:
+      tags: [auth]
+      security: []
+      summary: New-device enrollment status (poll while waiting for liveness)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Enrollment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enrollment"
+        "404":
+          description: enrollment_invalid
+
+  /v1/devices/enrollments/{id}/otp:
+    post:
+      tags: [auth]
+      security: []
+      summary: Submit the SMS code for a new-device enrollment (new device signs)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nonce, signature, code]
+              properties:
+                nonce: { type: string }
+                signature: { type: string, description: 'New device key over "enroll/v1\n<id>\n<nonce>"' }
+                code: { type: string }
+      responses:
+        "200":
+          description: Enrollment with steps updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enrollment"
+        "422":
+          description: invalid_code
+
+  /v1/devices/enrollments/{id}/complete:
+    post:
+      tags: [auth]
+      security: []
+      summary: Finish a new-device enrollment; the old device is signed out
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nonce, signature]
+              properties:
+                nonce: { type: string }
+                signature: { type: string }
+      responses:
+        "200":
+          description: Token pair for the new device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPair"
+        "409":
+          description: enrollment_incomplete
+        "403":
+          description: security_hold
+
+  /v1/auth/logout:
+    post:
+      tags: [auth]
+      summary: Revoke the current session
+      responses:
+        "204":
+          description: Session revoked
+
+  /v1/kyc:
+    post:
+      tags: [auth]
+      summary: Submit BVN/NIN for KYC verification
+      description: >
+        Raises the caller's KYC tier on success (one document -> tier 1, BVN+NIN
+        -> tier 2). Raw documents are never stored; only the last four digits.
+        Idempotency-Key is ignored here: a repeat runs the check again and never
+        lowers the tier.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KYCRequest"
+      responses:
+        "200":
+          description: Verified; the updated user is returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /v1/topups:
+    post:
+      tags: [payments]
+      summary: Top up a wallet via card or mobile money
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TopUpRequest"
+      responses:
+        "201":
+          description: Charge succeeded synchronously
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "202":
+          description: >
+            Accepted — PSP outcome unknown. Payment is AWAITING_CONFIRMATION and
+            will be resolved by the inquiry worker or reconciliation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /v1/transfers:
+    post:
+      tags: [payments]
+      summary: Instant internal P2P transfer
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/ApprovalId"
+        - $ref: "#/components/parameters/ApprovalSignature"
+        - $ref: "#/components/parameters/ApprovalPin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransferRequest"
+      responses:
+        "201":
+          description: Transfer settled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "409":
+          description: Idempotency key reused with a different body, or payment_in_progress
+        "403":
+          description: Approval missing, invalid or expired; wrong_pin; pin_locked; device_session_required
+
+  /v1/withdrawals:
+    post:
+      tags: [payments]
+      summary: Withdraw to a verified bank account
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WithdrawalRequest"
+      responses:
+        "403":
+          description: device_session_required
+        "501":
+          description: withdrawals_unavailable on device sessions (approval not built yet)
+        "202":
+          description: Accepted — payout is processing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /v1/payments/{id}:
+    get:
+      tags: [payments]
+      summary: Get a payment by id
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The payment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "404":
+          description: Not found
+
+  /v1/statements:
+    get:
+      tags: [payments]
+      summary: Account statement derived from ledger entries
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          description: Page size, default 50, max 200 (clamped).
+          schema: { type: integer, minimum: 1, default: 50 }
+        - name: cursor
+          in: query
+          description: Opaque next_cursor from the previous page.
+          schema: { type: string }
+        - name: format
+          in: query
+          schema: { type: string, enum: [json, csv], default: json }
+      responses:
+        "200":
+          description: Statement page (lines oldest first); next_cursor is set when more pages exist
+        "400":
+          description: Invalid range, limit or cursor
+
+  /v1/admin/wallets/{userID}/freeze:
+    post:
+      tags: [admin]
+      summary: Freeze a wallet (blocks all debits)
+      description: Requires the caller's user id to be in ADMIN_USER_IDS.
+      parameters:
+        - name: userID
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminAction"
+      responses:
+        "200": { description: Wallet frozen }
+        "403": { description: Not an admin }
+        "404": { description: Unknown user }
+
+  /v1/admin/wallets/{userID}/unfreeze:
+    post:
+      tags: [admin]
+      summary: Unfreeze a wallet
+      parameters:
+        - name: userID
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminAction"
+      responses:
+        "200": { description: Wallet active }
+        "403": { description: Not an admin }
+        "404": { description: Unknown user }
+
+  /v1/admin/payments/{id}/reverse:
+    post:
+      tags: [admin]
+      summary: Reverse a succeeded top-up or transfer
+      description: >
+        Posts a compensating ledger transaction, sets the payment to REVERSED,
+        emits payment.reversed and records an audit entry, atomically.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminAction"
+      responses:
+        "200":
+          description: Reversed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "403": { description: Not an admin }
+        "404": { description: Payment not found }
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /v1/admin/audit:
+    get:
+      tags: [admin]
+      summary: List recent audit entries (newest first)
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100, maximum: 1000 }
+      responses:
+        "200":
+          description: Audit entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditEntry"
+        "403": { description: Not an admin }
+
+  /v1/admin/audit/verify:
+    post:
+      tags: [admin]
+      summary: Verify the audit hash chain
+      responses:
+        "200": { description: Chain valid }
+        "403": { description: Not an admin }
+        "409": { description: Chain broken }
+
+  /v1/admin/recon/exceptions:
+    get:
+      tags: [admin]
+      summary: List open reconciliation exceptions
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100, maximum: 1000 }
+      responses:
+        "200":
+          description: Open exceptions, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  exceptions:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ReconException"
+        "403": { description: Not an admin }
+
+  /v1/admin/recon/exceptions/{id}/resolve:
+    post:
+      tags: [admin]
+      summary: Mark an open reconciliation exception resolved
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminAction"
+      responses:
+        "200": { description: Resolved }
+        "403": { description: Not an admin }
+        "404": { description: Exception not found }
+
+  /v1/admin/users/{userID}/kyc:
+    post:
+      tags: [admin]
+      summary: Set a user's KYC tier manually (e.g. Tier 3)
+      parameters:
+        - name: userID
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tier]
+              properties:
+                tier: { type: integer, minimum: 1, maximum: 3 }
+                reason: { type: string }
+      responses:
+        "200": { description: Tier granted }
+        "403": { description: Not an admin }
+        "404": { description: User not found }
+        "422": { description: Invalid tier }
+
+  /v1/triggers/credit-alert:
+    put:
+      tags: [payments]
+      summary: Set a credit-alert rule (notify when a top-up credit is above X)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [threshold_kobo]
+              properties:
+                threshold_kobo: { type: integer, format: int64, minimum: 1 }
+      responses:
+        "200": { description: Rule saved }
+        "422": { description: Invalid threshold }
+
+  /v1/triggers:
+    get:
+      tags: [payments]
+      summary: List the caller's triggers
+      responses:
+        "200": { description: Triggers }
+
+  /v1/admin/totp/enroll:
+    post:
+      tags: [admin]
+      summary: Start admin 2-factor setup (returns a TOTP secret + otpauth URI)
+      responses:
+        "200": { description: Secret and otpauth URI }
+        "403": { description: Not an admin }
+
+  /v1/admin/totp/confirm:
+    post:
+      tags: [admin]
+      summary: Confirm a TOTP code and enable 2-factor
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, example: "123456" }
+      responses:
+        "200": { description: 2FA enabled }
+        "401": { description: Invalid code }
+
+  /v1/admin/recon/run:
+    post:
+      tags: [admin]
+      summary: Re-run reconciliation for a date or a from/to range (max 31 days)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                date: { type: string, example: "2026-12-25" }
+                from: { type: string, example: "2026-12-01" }
+                to: { type: string, example: "2026-12-07" }
+      responses:
+        "200": { description: One report per day }
+        "400": { description: Invalid date }
+        "403": { description: Not an admin }
+
+  /admin:
+    get:
+      tags: [admin]
+      security: []
+      summary: Minimal built-in admin web page
+      responses:
+        "200": { description: HTML page }
+
+  /v1/webhooks/paystack:
+    post:
+      tags: [webhooks]
+      security: []
+      summary: Paystack webhook receiver
+      description: >
+        Signature is verified (HMAC-SHA512). A webhook never credits on its own;
+        it only triggers a Verify call.
+      responses:
+        "200":
+          description: Acknowledged
+        "401":
+          description: Invalid signature
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: >
+        Opaque session token from register/login, sent as
+        `Authorization: Bearer <token>`.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string }
+      description: >
+        Replaying the same key within 24h returns the original response verbatim.
+        Reuse with a different body returns 409.
+    ApprovalId:
+      name: X-Approval-Id
+      in: header
+      required: false
+      schema: { type: string }
+      description: Challenge id from POST /v1/approvals. Required on device sessions.
+    ApprovalSignature:
+      name: X-Approval-Signature
+      in: header
+      required: false
+      schema: { type: string }
+      description: Signature over the challenge message, by the approval key or (with a PIN) the device key.
+    ApprovalPin:
+      name: X-Approval-Pin
+      in: header
+      required: false
+      schema: { type: string }
+      description: 6-digit PIN, only when the challenge offers the PIN method. Never logged.
+
+  responses:
+    UnprocessableEntity:
+      description: Business rule violation (insufficient funds, frozen wallet, limit exceeded)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Money:
+      type: integer
+      description: Amount in minor units (kobo). ₦1 = 100.
+      format: int64
+      minimum: 1
+
+    Error:
+      type: object
+      properties:
+        error: { type: string, example: insufficient_funds }
+
+    Payment:
+      type: object
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [TOPUP, TRANSFER, WITHDRAWAL, REFUND] }
+        state:
+          type: string
+          enum: [INITIATED, PENDING, AWAITING_CONFIRMATION, SUCCEEDED, FAILED, REVERSED]
+        amount: { $ref: "#/components/schemas/Money" }
+        currency: { type: string, example: NGN }
+        reference: { type: string }
+        provider_ref: { type: string }
+        failure_reason: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    TopUpRequest:
+      type: object
+      required: [amount, channel]
+      properties:
+        amount: { $ref: "#/components/schemas/Money" }
+        channel: { type: string, enum: [card, mobile_money] }
+
+    TransferRequest:
+      type: object
+      required: [recipient_handle, amount]
+      properties:
+        recipient_handle: { type: string, example: "@chidi" }
+        amount: { $ref: "#/components/schemas/Money" }
+
+    ApprovalRequest:
+      type: object
+      required: [action, idempotency_key]
+      properties:
+        action: { type: string, enum: [TRANSFER, PIN_CHANGE, APPROVAL_KEY] }
+        idempotency_key: { type: string, minLength: 8, maxLength: 128 }
+        details:
+          type: object
+          properties:
+            recipient_handle: { type: string }
+            amount: { $ref: "#/components/schemas/Money" }
+            public_key: { type: string }
+
+    ApprovalChallenge:
+      type: object
+      properties:
+        challenge_id: { type: string }
+        action: { type: string }
+        message: { type: string, description: Exact text to sign }
+        methods:
+          type: array
+          items: { type: string, enum: [BIOMETRIC, PIN] }
+        display:
+          type: object
+          properties:
+            amount: { $ref: "#/components/schemas/Money" }
+            fee: { type: integer, format: int64 }
+            total_debit: { $ref: "#/components/schemas/Money" }
+            currency: { type: string }
+            recipient_handle: { type: string }
+        expires_at: { type: string, format: date-time }
+
+    WithdrawalRequest:
+      type: object
+      required: [amount, account_number, bank_code]
+      properties:
+        amount: { $ref: "#/components/schemas/Money" }
+        account_name: { type: string }
+        account_number: { type: string }
+        bank_code: { type: string }
+
+    RegisterRequest:
+      type: object
+      required: [handle, email, phone, password]
+      properties:
+        handle: { type: string, example: ada, description: "3-30 chars of a-z, 0-9, _" }
+        email: { type: string, format: email }
+        phone: { type: string, example: "+2348012345678" }
+        password: { type: string, format: password, minLength: 8 }
+
+    LoginRequest:
+      type: object
+      required: [identifier, password]
+      properties:
+        identifier: { type: string, example: ada@example.com, description: "email, phone or @handle" }
+        password: { type: string, format: password }
+        device_id: { type: string, description: "Device login: this phone is the active device" }
+        device:
+          type: object
+          description: "Device login from a new phone (starts an enrollment)"
+          properties:
+            public_key: { type: string }
+            approval_public_key: { type: string }
+            platform: { type: string, enum: [ANDROID, IOS] }
+            model: { type: string }
+        nonce: { type: string, description: "From GET /v1/auth/nonce (device login)" }
+        signature: { type: string, description: 'Device key over "login/v1\\n<device_id or new>\\n<nonce>"' }
+
+    KYCRequest:
+      type: object
+      description: At least one of bvn/nin is required.
+      properties:
+        bvn: { type: string, pattern: '^\d{11}$', example: "12345678901" }
+        nin: { type: string, pattern: '^\d{11}$' }
+        first_name: { type: string }
+        last_name: { type: string }
+        dob: { type: string, example: "1990-01-01" }
+
+    User:
+      type: object
+      properties:
+        id: { type: string }
+        handle: { type: string }
+        email: { type: string, description: "Absent until the user adds an email" }
+        phone: { type: string }
+        kyc_tier: { type: integer, minimum: 0, maximum: 3 }
+        kyc_status: { type: string, enum: [PENDING, VERIFIED, REJECTED] }
+
+    TokenPair:
+      type: object
+      properties:
+        access_token: { type: string, description: "Bearer token, 15 minutes" }
+        access_expires_at: { type: string, format: date-time }
+        refresh_token: { type: string, description: "30 days; rotates on use" }
+        refresh_expires_at: { type: string, format: date-time }
+        device_id: { type: string }
+        user: { $ref: "#/components/schemas/User" }
+
+    PINReset:
+      type: object
+      properties:
+        reset_id: { type: string }
+        status: { type: string, enum: [OPEN, COMPLETED, CANCELLED, EXPIRED] }
+        steps: { type: array, items: { type: string, enum: [otp, liveness] } }
+        liveness_failures: { type: integer }
+        expires_at: { type: string, format: date-time }
+
+    Enrollment:
+      type: object
+      properties:
+        enrollment_id: { type: string }
+        status: { type: string, enum: [OPEN, COMPLETED, CANCELLED, EXPIRED] }
+        steps: { type: array, items: { type: string, enum: [otp, liveness] } }
+        liveness_failures: { type: integer }
+        expires_at: { type: string, format: date-time }
+
+    AuthResponse:
+      type: object
+      properties:
+        token: { type: string, description: "Bearer token for Authorization" }
+        user: { $ref: "#/components/schemas/User" }
+
+    AdminAction:
+      type: object
+      properties:
+        reason: { type: string, example: "confirmed fraud" }
+
+    AuditEntry:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        actor: { type: string }
+        action: { type: string, example: wallet.freeze }
+        reason: { type: string }
+        target: { type: string }
+        detail: { type: string }
+        prev_hash: { type: string }
+        hash: { type: string }
+        created_at: { type: string, format: date-time }
+
+    ReconException:
+      type: object
+      properties:
+        id: { type: string }
+        business_date: { type: string, format: date }
+        kind:
+          type: string
+          enum: [MISSING_IN_LEDGER, MISSING_IN_SETTLEMENT, AMOUNT_MISMATCH, STATUS_MISMATCH]
+        reference: { type: string }
+        expected_amount: { type: integer, format: int64 }
+        actual_amount: { type: integer, format: int64 }
+        detail: { type: string }
+        status: { type: string, enum: [OPEN, RESOLVED] }
+        created_at: { type: string, format: date-time }

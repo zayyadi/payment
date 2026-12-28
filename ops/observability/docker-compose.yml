@@ -1,0 +1,72 @@
+# Local observability stack:
+#   - Prometheus on http://localhost:9090 (scrapes the API on host:8080)
+#   - Alertmanager on http://localhost:9093 (routes by severity to a placeholder
+#     webhook; replace the receiver URL in ops/alertmanager/alertmanager.yml)
+#   - Grafana on http://localhost:3000 (admin/admin) with the Payments dashboard
+#     provisioned automatically
+#   - OpenTelemetry Collector on :4317 (gRPC) and :4318 (HTTP)
+#
+# Start the API separately on the host with:
+#   METRICS_ENABLED=true TRACING_ENABLED=true \
+#   OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ./bin/server
+#
+# Then:
+#   podman compose -f ops/observability/docker-compose.yml up -d
+#   # or: docker compose -f ops/observability/docker-compose.yml up -d
+#
+# Prometheus:   http://localhost:9090  (Alerts: http://localhost:9090/alerts)
+# Alertmanager: http://localhost:9093
+# Grafana:      http://localhost:3000  (Dashboards -> Payments)
+# Collector:    writes received spans to its logs (debug exporter).
+services:
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: payments-prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ../prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - alertmanager
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:latest
+    container_name: payments-alertmanager
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ../alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "9093:9093"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: payments-grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - ../grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: payments-otel-collector
+    command: ["--config=/etc/otel/collector.yaml"]
+    volumes:
+      - ../otel/collector.yaml:/etc/otel/collector.yaml:ro
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+    restart: unless-stopped

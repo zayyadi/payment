@@ -1,0 +1,34 @@
+# golangci-lint configuration (AGENTS.md §4.1).
+#
+# This file exists so `golangci-lint run` uses one consistent rule set. The
+# binary itself is NOT installed as part of this repo — see docs/DEPENDENCIES.md
+# ("Tooling that is intentionally not vendored"). CI wiring is tracked in
+# docs/ROADMAP.md.
+#
+# Format targets golangci-lint v2.
+version: "2"
+
+linters:
+  # "standard" is errcheck + govet + ineffassign + staticcheck + unused.
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - noctx
+  settings:
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment # readability over micro-optimisation
+  exclusions:
+    rules:
+      # Tests may use loosely-typed helpers and long signatures.
+      - path: _test\.go
+        linters:
+          - govet
+          - errcheck
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

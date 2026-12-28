@@ -1,0 +1,74 @@
+# Alert rules for the Payments API (used by ops/prometheus/prometheus.yml).
+# Thresholds are starting points; tune them per environment.
+
+groups:
+  - name: payments-api
+    rules:
+      - alert: PaymentsApiDown
+        expr: up{job="payments"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Payments API is down"
+          description: "Prometheus has not been able to scrape /metrics for 1 minute."
+
+      - alert: PaymentsHigh5xxRate
+        expr: |
+          sum(rate(payments_http_requests_total{status=~"5.."}[5m]))
+          /
+          clamp_min(sum(rate(payments_http_requests_total[5m])), 1)
+          > 0.01
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 1% of HTTP requests are 5xx"
+          description: "Check the API logs (filter by request_id) for the failing route."
+
+      - alert: PaymentsOutboxLagHigh
+        expr: payments_outbox_oldest_pending_seconds > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbox delivery lag over 5 minutes"
+          description: "Oldest pending event is {{ $value | humanizeDuration }} old; /readyz will report 503 above READY_MAX_OUTBOX_LAG."
+
+      - alert: PaymentsOutboxDeadLetters
+        expr: payments_outbox_dead_lettered > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbox has dead-lettered events"
+          description: "An event failed delivery {{ $value }} times or more; inspect outbox_events where dead_lettered_at is not null."
+
+      - alert: PaymentsPSPErrorRate
+        expr: sum(rate(payments_psp_operations_total{outcome=~"error|indeterminate|not_found"}[5m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Paystack operations are failing"
+          description: "Non-success PSP outcomes (error / indeterminate / not_found) are occurring above 0.1/s."
+
+      - alert: PaymentsOpenReconExceptions
+        expr: payments_recon_open_exceptions > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Reconciliation has open exceptions"
+          description: "Purchase/settlement mismatches need review: GET /v1/admin/recon/exceptions."
+
+      - alert: PaymentsP99LatencyHigh
+        expr: |
+          histogram_quantile(0.99, sum by (le, route) (rate(payments_http_request_duration_seconds_bucket[5m])))
+          > 0.3
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p99 HTTP latency over 300ms on {{ $labels.route }}"
+          description: "PRD target for P2P is p99 < 300ms."

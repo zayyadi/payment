@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+# Run on every commit. Enable once per clone with: make hooks
+set -eu
+echo "pre-commit: make lint && make test"
+make lint
+make test
