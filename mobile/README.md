@@ -78,7 +78,8 @@ Payment approval (ADR 0016):
 The dev server has no hardware virtualization, so the emulator is slow: about 8
 minutes to start, then a few seconds per tap. `~/dev-tools/bin/payments-phone-test`
 starts it with a test server (`127.0.0.1:18080`), its own database and a viewer page
-(`127.0.0.1:6080`); add `stop` to stop them. Open both ports through an SSH tunnel:
+(`127.0.0.1:6080`); add `stop` to stop them (stopping and starting again is not tested yet). Open both
+ports through an SSH tunnel:
 
 ```bash
 ssh -L 6080:localhost:6080 -L 18080:localhost:18080 <user>@<dev server>
