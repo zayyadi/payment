@@ -31,9 +31,10 @@ func TestDecryptTamperAndLegacy(t *testing.T) {
 	if got, err := box.Decrypt("PLAINTEXT"); err != nil || got != "PLAINTEXT" {
 		t.Errorf("legacy = (%q,%v), want PLAINTEXT", got, err)
 	}
-	// Tampering is detected.
+	// Tampering is detected. The changed character is outside the last base64
+	// group, whose spare bits are ignored when decoding.
 	enc, _ := box.Encrypt("secret")
-	i := len(enc) - 3
+	i := len(enc) - 5
 	repl := byte('A')
 	if enc[i] == 'A' {
 		repl = 'B'
