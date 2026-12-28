@@ -42,6 +42,40 @@ Nothing deletes old `pin_resets` or `device_enrollments` rows yet (13-month rete
 
 ---
 
+## 2026-12-28 (later) — Automated AI code review on pull requests
+
+### Summary
+Every pull request now gets an automated AI review before merge. The workflow
+runs from the trusted base branch, reads the PR diff via the GitHub API, sends
+it to an LLM with the `AGENTS.md` rules, and posts inline comments plus a
+summary. Critical/high findings fail the `ai-review` check and request changes.
+
+### Code changes
+| File | Change |
+|---|---|
+| `.github/workflows/ai-review.yml` | `pull_request_target` workflow (drafts skipped, concurrency-cancelled). Checks out only the base SHA, grants `contents: read`, `pull-requests: write`, `models: read`. |
+| `scripts/ai_review.py` | Stdlib-only reviewer: PR/file fetching with pagination, critical-path diff prioritisation and truncation, OpenAI/Anthropic/GitHub Models providers, strict JSON parsing and validation, new-side line mapping for inline comments, review posting with body-only fallback, step summary, skip markers. |
+| `scripts/test_ai_review.py` | 16 unit tests: JSON extraction, diff line mapping, file selection, provider calls, thresholds, skip markers, formatting. |
+| `.github/workflows/ci.yml` | Runs the AI review script's unit tests in the existing test job. |
+| `docs/AI_CODE_REVIEW.md`, `docs/{README,SIMPLE_GUIDE,ROADMAP}.md` | Setup, secrets/variables, required-check instructions, security notes and troubleshooting in simple language. |
+
+### How to verify
+`python3 -m unittest discover -s scripts -p 'test_*.py'` (16 tests pass).
+Add `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` as a repository secret for best
+quality, or rely on GitHub Models with the workflow token.
+
+### Security
+The workflow never checks out or runs PR code; it runs the base revision's
+script and only sends the diff + `AGENTS.md` to the model. It never approves or
+merges PRs.
+
+### Outstanding
+- Add a repository secret (`OPENAI_API_KEY` or `ANTHROPIC_API_KEY`) or confirm
+  GitHub Models access, and optionally make the `ai-review` check required in
+  branch protection/rulesets.
+
+---
+
 ## 2026-12-28 — Remaining hardening, ops configs, and docs
 
 ### Summary

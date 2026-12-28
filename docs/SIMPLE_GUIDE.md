@@ -69,6 +69,11 @@ A wallet app for Nigerian Naira (NGN):
     janitors. Open recon exceptions are never deleted.
 15. **Alerts reach a person.** Prometheus rules trigger Alertmanager, which
     routes critical alerts sooner than warnings. Grafana shows the dashboard.
+16. **Every pull request gets an AI review.** GitHub Actions sends the diff to
+    a model with the rules from `AGENTS.md`, posts inline comments, and fails
+    the `ai-review` check when a critical or high issue is found. It never runs
+    pull-request code and never merges. See
+    [AI_CODE_REVIEW.md](./AI_CODE_REVIEW.md).
 
 ## The money flows (in plain words)
 

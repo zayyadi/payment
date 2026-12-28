@@ -36,6 +36,9 @@ jobs:
             exit 1
           fi
 
+      - name: AI review script tests
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+
       - name: go build
         run: go build ./...
 

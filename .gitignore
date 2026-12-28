@@ -10,6 +10,8 @@
 coverage.out
 coverage.html
 *.test
+__pycache__/
+*.pyc
 
 # Editor / OS
 .idea/

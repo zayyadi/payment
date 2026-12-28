@@ -1,0 +1,52 @@
+name: AI Code Review
+
+# Runs on pull requests. `pull_request_target` gives the workflow the base
+# branch's trusted workflow file and token permissions even for fork PRs.
+# IMPORTANT: this workflow NEVER checks out or executes the PR branch. It only
+# reads the diff through the GitHub API, sends it to the model, and posts a
+# review. Do not add steps that run PR code here — CI does that separately.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# Cancel superseded reviews when a PR is updated.
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  models: read
+
+jobs:
+  ai-review:
+    name: ai-review
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout trusted base revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      # Configuration:
+      #   No secret required if GitHub Models is available to the token above.
+      #   Better results: add a repository secret OPENAI_API_KEY or
+      #   ANTHROPIC_API_KEY and the script will pick it up automatically.
+      #   Optional repository variables:
+      #     AI_REVIEW_PROVIDER   auto | openai | anthropic | github-models
+      #     AI_REVIEW_MODEL      provider model name
+      #     AI_REVIEW_FAIL_ON    high (default) | critical | medium | low | none
+      # See docs/AI_CODE_REVIEW.md.
+      - name: Run AI code review
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AI_REVIEW_PROVIDER: ${{ vars.AI_REVIEW_PROVIDER }}
+          AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL }}
+          AI_REVIEW_FAIL_ON: ${{ vars.AI_REVIEW_FAIL_ON || 'high' }}
+        run: python3 scripts/ai_review.py

@@ -12,6 +12,7 @@ Start here depending on what you need.
 | [SIMPLE_GUIDE.md](./SIMPLE_GUIDE.md) | understand the whole system in plain, short sentences |
 | [OPERATIONS.md](./OPERATIONS.md) | run it with Podman/Docker, migrate, test, troubleshoot |
 | [OBSERVABILITY.md](./OBSERVABILITY.md) | use metrics, traces, dashboards and alerts |
+| [AI_CODE_REVIEW.md](./AI_CODE_REVIEW.md) | configure automated AI review on pull requests |
 | [BACKUP_AND_RESTORE.md](./BACKUP_AND_RESTORE.md) | back up, restore, or fix a bad migration |
 | [FAILOVER_RUNBOOK.md](./FAILOVER_RUNBOOK.md) | fail over to a standby database and rehearse it monthly |
 | [DEPENDENCIES.md](./DEPENDENCIES.md) | see every third-party module, why it is here, and where it is used |
