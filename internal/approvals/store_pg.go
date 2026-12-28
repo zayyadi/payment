@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"payments/internal/events"
+	"payments/internal/identity"
 	"payments/internal/platform/db"
 )
 
@@ -157,41 +158,55 @@ func (s *SQLStore) setFirstPIN(ctx context.Context, userID, hash string) error {
 	return oneRow(res, ErrPINAlreadySet)
 }
 
-// countPINAttempt records an attempt before it is checked and returns its number
-// and the hash to check. The row lock serialises parallel guesses.
-func (s *SQLStore) countPINAttempt(ctx context.Context, userID string) (int, string, error) {
-	var (
-		n    int
-		hash string
-	)
-	err := s.db.QueryRowContext(ctx, `
-		UPDATE users SET pin_failed_attempts = pin_failed_attempts + 1
-		WHERE id = $1 AND pin_hash IS NOT NULL AND pin_locked_at IS NULL
-		RETURNING pin_failed_attempts, pin_hash`, userID).Scan(&n, &hash)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, "", ErrPINLocked
-	}
-	if err != nil {
-		return 0, "", fmt.Errorf("approvals: count pin attempt: %w", err)
-	}
-	return n, hash, nil
-}
-
-func (s *SQLStore) resetPINAttempts(ctx context.Context, userID string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE users SET pin_failed_attempts = 0 WHERE id = $1 AND pin_locked_at IS NULL`, userID)
-	if err != nil {
-		return fmt.Errorf("approvals: reset pin attempts: %w", err)
-	}
-	return oneRow(res, ErrPINLocked)
-}
-
-func (s *SQLStore) lockPIN(ctx context.Context, userID, deviceID string, at time.Time) error {
-	return db.SQLDB{Pool: s.db}.WithinTx(ctx, func(ctx context.Context, q db.Querier) error {
-		if _, err := q.ExecContext(ctx, `UPDATE users SET pin_locked_at = $2 WHERE id = $1 AND pin_locked_at IS NULL`, userID, at); err != nil {
+// tryPIN counts an attempt, runs verify on the PIN hash and records the outcome
+// in one transaction. The row lock taken by the count is held until the outcome
+// is stored, so a user's parallel attempts take turns: wrong ones cannot share a
+// low count, and correct ones cannot add up to a lockout.
+//
+// Each waiting attempt holds a database connection, so callers must rate-limit
+// attempts per user.
+func (s *SQLStore) tryPIN(ctx context.Context, userID, deviceID string, at time.Time, verify func(hash string) error) error {
+	// A wrong PIN must be committed, so it is reported through outcome: returning
+	// it from the transaction would roll the count back.
+	var outcome error
+	err := db.SQLDB{Pool: s.db}.WithinTx(ctx, func(ctx context.Context, q db.Querier) error {
+		var (
+			attempt int
+			hash    string
+		)
+		err := q.QueryRowContext(ctx, `
+			UPDATE users SET pin_failed_attempts = pin_failed_attempts + 1
+			WHERE id = $1 AND pin_hash IS NOT NULL AND pin_locked_at IS NULL
+			RETURNING pin_failed_attempts, pin_hash`, userID).Scan(&attempt, &hash)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrPINLocked
+		}
+		if err != nil {
+			return fmt.Errorf("approvals: count pin attempt: %w", err)
+		}
+		switch err := verify(hash); {
+		case err == nil:
+			if _, err := q.ExecContext(ctx, `UPDATE users SET pin_failed_attempts = 0 WHERE id = $1`, userID); err != nil {
+				return fmt.Errorf("approvals: reset pin attempts: %w", err)
+			}
+			return nil
+		case !errors.Is(err, identity.ErrPasswordMismatch):
+			return fmt.Errorf("approvals: verify pin: %w", err)
+		}
+		if attempt < MaxPINAttempts {
+			outcome = WrongPINError{AttemptsLeft: MaxPINAttempts - attempt}
+			return nil
+		}
+		outcome = ErrPINLocked
+		if _, err := q.ExecContext(ctx, `UPDATE users SET pin_locked_at = $2 WHERE id = $1`, userID, at); err != nil {
 			return fmt.Errorf("approvals: lock pin: %w", err)
 		}
 		return recordSecurityEvent(ctx, q, events.TopicSecurityPINLocked, userID, deviceID, at)
 	})
+	if err != nil {
+		return err
+	}
+	return outcome
 }
 
 func (s *SQLStore) changePIN(ctx context.Context, auth *Authorization, deviceID, hash string, at time.Time) error {
