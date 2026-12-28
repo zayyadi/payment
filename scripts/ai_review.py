@@ -9,8 +9,7 @@ AGENTS.md rules, and posts review findings back to the PR.
 Providers (select with AI_REVIEW_PROVIDER, default "auto"):
   - openai         OpenAI-compatible chat completions (OPENAI_API_KEY)
   - anthropic      Anthropic Messages API (ANTHROPIC_API_KEY)
-  - github-models  GitHub Models with GITHUB_TOKEN (requires models: read)
-  - auto           Use OpenAI key, else Anthropic key, else GitHub Models
+  - auto           Use an OpenAI key if present, else an Anthropic key
 
 Only the Python standard library is used.
 """
@@ -177,7 +176,10 @@ def resolve_provider(env: dict[str, str]) -> tuple[str, str, str, str]:
         elif env.get("ANTHROPIC_API_KEY"):
             requested = "anthropic"
         else:
-            requested = "github-models"
+            raise AIReviewError(
+                "no AI provider configured: add the OPENAI_API_KEY or "
+                "ANTHROPIC_API_KEY repository secret (see docs/AI_CODE_REVIEW.md)"
+            )
 
     if requested in ("openai", "openai-compatible"):
         key = env.get("AI_REVIEW_API_KEY") or env.get("OPENAI_API_KEY") or ""
@@ -206,22 +208,12 @@ def resolve_provider(env: dict[str, str]) -> tuple[str, str, str, str]:
         return "anthropic", model, key, base
 
     if requested == "github-models":
-        key = (
-            env.get("GITHUB_MODELS_TOKEN")
-            or env.get("GITHUB_TOKEN")
-            or env.get("GH_TOKEN")
-            or ""
+        raise AIReviewError(
+            "GitHub Models was retired on 2026-07-30; use openai or anthropic instead"
         )
-        if not key:
-            raise AIReviewError(
-                "no GitHub Models token: GITHUB_TOKEN is empty and no OpenAI/Anthropic key is set"
-            )
-        base = env.get("AI_REVIEW_BASE_URL") or "https://models.github.ai/inference"
-        model = env.get("AI_REVIEW_MODEL") or "openai/gpt-4o-mini"
-        return "github-models", model, key, base
 
     raise AIReviewError(
-        f"unknown AI_REVIEW_PROVIDER {requested!r}; use auto, openai, anthropic or github-models"
+        f"unknown AI_REVIEW_PROVIDER {requested!r}; use auto, openai or anthropic"
     )
 
 
@@ -293,7 +285,7 @@ def call_model(
     max_tokens: int,
 ) -> str:
     base = base_url.rstrip("/")
-    if provider in ("openai", "github-models"):
+    if provider == "openai":
         url = base + "/chat/completions"
         payload: dict[str, Any] = {
             "model": model,

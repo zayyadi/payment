@@ -189,16 +189,13 @@ class ProviderTests(unittest.TestCase):
         provider, _, key, _ = ai_review.resolve_provider({"ANTHROPIC_API_KEY": "sk-a"})
         self.assertEqual((provider, key), ("anthropic", "sk-a"))
 
-        provider, _, key, base = ai_review.resolve_provider(
-            {"GITHUB_TOKEN": "ghs_x", "AI_REVIEW_PROVIDER": "github-models"}
-        )
-        self.assertEqual(provider, "github-models")
-        self.assertEqual(key, "ghs_x")
-        self.assertIn("models.github.ai", base)
-
     def test_resolve_provider_requires_key(self):
         with self.assertRaises(ai_review.AIReviewError):
             ai_review.resolve_provider({"AI_REVIEW_PROVIDER": "openai"})
+        with self.assertRaises(ai_review.AIReviewError):
+            ai_review.resolve_provider({})
+        with self.assertRaises(ai_review.AIReviewError):
+            ai_review.resolve_provider({"AI_REVIEW_PROVIDER": "github-models"})
 
     def test_call_openai_request_and_parse(self):
         captured = {}
