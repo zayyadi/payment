@@ -183,6 +183,11 @@ class ThresholdAndBodyTests(unittest.TestCase):
 
 class ProviderTests(unittest.TestCase):
     def test_resolve_provider_auto_prefers_keys(self):
+        provider, model, key, _ = ai_review.resolve_provider(
+            {"CLAUDE_CODE_OAUTH_TOKEN": "oauth-x", "OPENAI_API_KEY": "sk-x"}
+        )
+        self.assertEqual((provider, model, key), ("claude-cli", "sonnet", "oauth-x"))
+
         provider, model, key, _ = ai_review.resolve_provider({"OPENAI_API_KEY": "sk-x"})
         self.assertEqual((provider, model, key), ("openai", "gpt-4o-mini", "sk-x"))
 
@@ -195,7 +200,32 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaises(ai_review.AIReviewError):
             ai_review.resolve_provider({})
         with self.assertRaises(ai_review.AIReviewError):
+            ai_review.resolve_provider({"AI_REVIEW_PROVIDER": "claude-cli", "CI": "true"})
+        with self.assertRaises(ai_review.AIReviewError):
             ai_review.resolve_provider({"AI_REVIEW_PROVIDER": "github-models"})
+
+    def test_call_claude_cli_uses_oauth_and_parses_json(self):
+        captured = {}
+
+        def fake_run(args, **kwargs):
+            captured["args"] = args
+            captured["env"] = kwargs["env"]
+            captured["input"] = kwargs["input"]
+            result = json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok-json"})
+            return mock.Mock(returncode=0, stdout=result, stderr="")
+
+        env = {"CLAUDE_CODE_OAUTH_TOKEN": "oauth-secret"}
+        with mock.patch.dict(ai_review.os.environ, env, clear=True), mock.patch.object(
+            ai_review.shutil, "which", return_value="/usr/bin/claude"
+        ), mock.patch.object(ai_review.subprocess, "run", side_effect=fake_run):
+            out = ai_review.call_model(
+                "claude-cli", "sonnet", "oauth-secret", "claude-cli", "sys", "user", 1000
+            )
+        self.assertEqual(out, "ok-json")
+        self.assertIn("--tools", captured["args"])
+        self.assertEqual(captured["args"][captured["args"].index("--tools") + 1], "")
+        self.assertEqual(captured["env"]["CLAUDE_CODE_OAUTH_TOKEN"], "oauth-secret")
+        self.assertEqual(captured["input"], "user")
 
     def test_call_openai_request_and_parse(self):
         captured = {}

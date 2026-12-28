@@ -70,10 +70,10 @@ A wallet app for Nigerian Naira (NGN):
 15. **Alerts reach a person.** Prometheus rules trigger Alertmanager, which
     routes critical alerts sooner than warnings. Grafana shows the dashboard.
 16. **Every pull request gets an AI review.** GitHub Actions sends the diff to
-    a model with the rules from `AGENTS.md`, posts inline comments, and fails
-    the `ai-review` check when a critical or high issue is found. It never
-    builds the app or merges anything. See
-    [AI_CODE_REVIEW.md](./AI_CODE_REVIEW.md).
+    Claude (using your Claude login token from `claude setup-token`, or an API
+    key) with the rules from `AGENTS.md`, posts inline comments, and fails the
+    `ai-review` check when a critical or high issue is found. It never builds
+    the app or merges anything. See [AI_CODE_REVIEW.md](./AI_CODE_REVIEW.md).
 
 ## The money flows (in plain words)
 

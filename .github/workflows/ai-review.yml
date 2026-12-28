@@ -3,8 +3,14 @@ name: AI Code Review
 # Runs on pull requests. Uses the standard `pull_request` event (not
 # pull_request_target): same-repo PRs get the write token and repository
 # secrets, while fork PRs get a read-only token and no secrets (so the check
-# skips them with a warning). The script only reads the PR diff through the
-# API, sends it to the model, and posts a review; it never approves or merges.
+# skips them with a warning). The review never approves or merges.
+#
+# Authentication (pick one; all are repository secrets):
+#   - CLAUDE_CODE_OAUTH_TOKEN  Claude subscription login token from
+#                              `claude setup-token` (no API key needed)
+#   - OPENAI_API_KEY           OpenAI API key
+#   - ANTHROPIC_API_KEY        Anthropic API key
+# See docs/AI_CODE_REVIEW.md.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -23,49 +29,71 @@ jobs:
     name: ai-review
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout pull request
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      # Configuration:
-      #   Add a repository secret OPENAI_API_KEY or ANTHROPIC_API_KEY
-      #   (Settings -> Secrets and variables -> Actions). Without one, the
-      #   review is skipped with a warning instead of failing the PR.
-      #   Optional repository variables:
-      #     AI_REVIEW_PROVIDER   auto | openai | anthropic
-      #     AI_REVIEW_MODEL      provider model name
-      #     AI_REVIEW_FAIL_ON    high (default) | critical | medium | low | none
-      # See docs/AI_CODE_REVIEW.md.
       - name: Check AI provider configuration
         id: provider
         env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           AI_REVIEW_API_KEY: ${{ secrets.AI_REVIEW_API_KEY }}
+          AI_REVIEW_PROVIDER: ${{ vars.AI_REVIEW_PROVIDER }}
         run: |
-          if [ -n "$OPENAI_API_KEY" ] || [ -n "$ANTHROPIC_API_KEY" ] || [ -n "$AI_REVIEW_API_KEY" ]; then
+          provider="${AI_REVIEW_PROVIDER:-auto}"
+          if [ "$provider" = "auto" ] || [ -z "$provider" ]; then
+            if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+              provider="claude-cli"
+            elif [ -n "$OPENAI_API_KEY" ] || [ -n "$AI_REVIEW_API_KEY" ]; then
+              provider="openai"
+            elif [ -n "$ANTHROPIC_API_KEY" ]; then
+              provider="anthropic"
+            fi
+          fi
+          ok=false
+          case "$provider" in
+            claude-cli)
+              if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then ok=true; fi
+              ;;
+            openai)
+              if [ -n "$OPENAI_API_KEY" ] || [ -n "$AI_REVIEW_API_KEY" ]; then ok=true; fi
+              ;;
+            anthropic)
+              if [ -n "$ANTHROPIC_API_KEY" ] || [ -n "$AI_REVIEW_API_KEY" ]; then ok=true; fi
+              ;;
+          esac
+          if [ "$ok" = "true" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "provider=$provider" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::warning title=AI code review skipped::No AI provider key is configured. Add OPENAI_API_KEY or ANTHROPIC_API_KEY under Settings -> Secrets and variables -> Actions. See docs/AI_CODE_REVIEW.md."
+            echo "provider=" >> "$GITHUB_OUTPUT"
+            echo "::warning title=AI code review skipped::No AI login is configured. Run 'claude setup-token' locally and add the result as the CLAUDE_CODE_OAUTH_TOKEN repository secret (or add OPENAI_API_KEY / ANTHROPIC_API_KEY). See docs/AI_CODE_REVIEW.md."
             {
               echo "## AI code review skipped"
               echo ""
-              echo "No AI provider key is configured. Add \`OPENAI_API_KEY\` or \`ANTHROPIC_API_KEY\` as a repository secret to enable automated review."
+              echo "No AI login is configured. Run \`claude setup-token\` locally, then add the result as the \`CLAUDE_CODE_OAUTH_TOKEN\` repository secret (or add \`OPENAI_API_KEY\` / \`ANTHROPIC_API_KEY\`)."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Install Claude Code CLI
+        if: steps.provider.outputs.enabled == 'true' && steps.provider.outputs.provider == 'claude-cli'
+        run: npm install --global --no-audit --no-fund @anthropic-ai/claude-code@2.1.358
 
       - name: Run AI code review
         if: steps.provider.outputs.enabled == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           AI_REVIEW_API_KEY: ${{ secrets.AI_REVIEW_API_KEY }}
-          AI_REVIEW_PROVIDER: ${{ vars.AI_REVIEW_PROVIDER }}
+          AI_REVIEW_PROVIDER: ${{ steps.provider.outputs.provider }}
           AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL }}
           AI_REVIEW_FAIL_ON: ${{ vars.AI_REVIEW_FAIL_ON || 'high' }}
         run: python3 scripts/ai_review.py

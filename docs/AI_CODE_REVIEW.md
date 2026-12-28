@@ -28,13 +28,33 @@ Draft PRs and PRs with `[skip ai-review]` in the title/body or the
 
 ## How to turn it on
 
-Add one repository secret:
+### Claude login / subscription (no API key needed)
+
+If you use Claude Code with your Claude login (Pro, Max, Team or Enterprise):
+
+1. In a terminal on your computer, generate a long-lived login token:
+
+   ```bash
+   claude setup-token
+   ```
+
+2. Add it as a repository secret:
+
+   ```bash
+   gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo zayyadi/payment
+   # paste the token when prompted
+   ```
+
+The workflow automatically sees `CLAUDE_CODE_OAUTH_TOKEN`, installs the
+Claude Code CLI, and runs the review with your Claude subscription. It runs
+Claude with no tools (`--tools ""`), only the diff and `AGENTS.md`, so it only
+reviews and never edits code.
+
+### Or an API key (optional)
 
 - `OPENAI_API_KEY` — uses OpenAI chat completions (`gpt-4o-mini` default).
 - or `ANTHROPIC_API_KEY` — uses the Anthropic Messages API
   (`claude-sonnet-4-5` default).
-
-Using the GitHub CLI:
 
 ```bash
 gh secret set OPENAI_API_KEY --repo zayyadi/payment
@@ -42,9 +62,9 @@ gh secret set OPENAI_API_KEY --repo zayyadi/payment
 gh secret set ANTHROPIC_API_KEY --repo zayyadi/payment
 ```
 
-The workflow picks whichever key exists automatically. Without a key, the
-`ai-review` check is skipped with a warning. (GitHub Models was retired on
-30 July 2026 and is not used.)
+The workflow prefers `CLAUDE_CODE_OAUTH_TOKEN` when several secrets exist.
+Without any credential, the `ai-review` check is skipped with a warning.
+(GitHub Models was retired on 30 July 2026 and is not used.)
 
 ### Optional repository variables
 
@@ -52,8 +72,8 @@ Set these under **Settings → Secrets and variables → Actions → Variables**
 
 | Variable | Values | Default |
 |---|---|---|
-| `AI_REVIEW_PROVIDER` | `auto`, `openai`, `anthropic` | `auto` |
-| `AI_REVIEW_MODEL` | model name, e.g. `gpt-4o-mini` or `claude-sonnet-4-5` | provider default |
+| `AI_REVIEW_PROVIDER` | `auto`, `claude-cli`, `openai`, `anthropic` | `auto` |
+| `AI_REVIEW_MODEL` | model name or alias, e.g. `sonnet`, `haiku`, `gpt-4o-mini` | `sonnet` for Claude CLI, `gpt-4o-mini` for OpenAI |
 | `AI_REVIEW_FAIL_ON` | `critical`, `high`, `medium`, `low`, `none` | `high` |
 
 `AI_REVIEW_FAIL_ON` controls when the check fails and asks for changes. For
@@ -81,8 +101,9 @@ paths (AGENTS.md §6). The AI review does not approve or merge anything.
 - Same-repo PRs get the write token and repository secrets. Fork PRs
   automatically get a read-only token and no secrets, so the check skips them
   with a warning (the script also refuses to comment on fork PRs if run).
-- The workflow only runs `scripts/ai_review.py` to read the diff via the
-  GitHub API; it does not build or execute the application.
+- The workflow runs `scripts/ai_review.py` to read the diff via the GitHub
+  API; it does not build or execute the application. In Claude CLI mode the
+  CLI is started with no built-in tools (`--tools ""`) and settings disabled.
 - Only the diff and `AGENTS.md` are sent to the model. No repository secrets
   are sent to the model. Prompt-injection text in the PR is treated as data.
 - The GitHub token only has `contents: read` and `pull-requests: write`.
@@ -100,8 +121,9 @@ CI also runs these tests in the `build, vet, test` job.
 
 ## Troubleshooting
 
-- **Check skipped with a warning**: add `OPENAI_API_KEY` or
-  `ANTHROPIC_API_KEY` as a repository secret (see above).
+- **Check skipped with a warning**: run `claude setup-token` and add the
+  result as `CLAUDE_CODE_OAUTH_TOKEN` (or add `OPENAI_API_KEY` /
+  `ANTHROPIC_API_KEY`).
 - **Model/API error**: rerun the workflow; the job fails loudly instead of
   silently skipping the review.
 - **Too many files**: the script reviews the most important files first

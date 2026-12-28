@@ -53,16 +53,17 @@ summary. Critical/high findings fail the `ai-review` check and request changes.
 ### Code changes
 | File | Change |
 |---|---|
-| `.github/workflows/ai-review.yml` | `pull_request` workflow (drafts skipped, concurrency-cancelled). Grants `contents: read`, `pull-requests: write`; skips with a warning when no AI key is configured. |
-| `scripts/ai_review.py` | Stdlib-only reviewer: PR/file fetching with pagination, critical-path diff prioritisation and truncation, OpenAI/Anthropic providers, strict JSON parsing and validation, new-side line mapping for inline comments, review posting with body-only fallback, fork-PR summary fallback, step summary, skip markers. |
+| `.github/workflows/ai-review.yml` | `pull_request` workflow (drafts skipped, concurrency-cancelled). Grants `contents: read`, `pull-requests: write`; installs Claude Code CLI when `CLAUDE_CODE_OAUTH_TOKEN` is set; skips with a warning when no login/key is configured. |
+| `scripts/ai_review.py` | Stdlib-only reviewer: PR/file fetching with pagination, critical-path diff prioritisation and truncation, `claude-cli` (Claude subscription OAuth via `claude setup-token`), OpenAI and Anthropic providers, strict JSON parsing and validation, new-side line mapping for inline comments, review posting with body-only fallback, fork-PR summary fallback, step summary, skip markers. |
 | `scripts/test_ai_review.py` | 16 unit tests: JSON extraction, diff line mapping, file selection, provider calls, thresholds, skip markers, formatting. |
 | `.github/workflows/ci.yml` | Runs the AI review script's unit tests in the existing test job. |
 | `docs/AI_CODE_REVIEW.md`, `docs/{README,SIMPLE_GUIDE,ROADMAP}.md` | Setup, secrets/variables, required-check instructions, security notes and troubleshooting in simple language. |
 
 ### How to verify
-`python3 -m unittest discover -s scripts -p 'test_*.py'` (18 tests pass).
-Add `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` as a repository secret to enable
-the review. GitHub Models was retired on 30 July 2026, so it is not used.
+`python3 -m unittest discover -s scripts -p 'test_*.py'` (20 tests pass).
+Add `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or an OpenAI /
+Anthropic API key as a repository secret to enable the review. GitHub Models
+was retired on 30 July 2026, so it is not used.
 
 ### Security
 The workflow uses the standard `pull_request` event: fork PRs get a read-only
@@ -70,9 +71,9 @@ token and no secrets, while same-repo PRs can comment. Only the diff +
 `AGENTS.md` are sent to the model. It never approves or merges PRs.
 
 ### Outstanding
-- Add a repository secret (`OPENAI_API_KEY` or `ANTHROPIC_API_KEY`) to enable
-  the review, and optionally make the `ai-review` check required in branch
-  protection/rulesets.
+- Add the `CLAUDE_CODE_OAUTH_TOKEN` repository secret (from `claude setup-token`)
+  or an API key secret to enable the review, and optionally make the
+  `ai-review` check required in branch protection/rulesets.
 
 ---
 
