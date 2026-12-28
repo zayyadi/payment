@@ -4,20 +4,20 @@ Every pull request gets an automatic AI review before it can be merged.
 
 ## What happens on a pull request
 
-1. GitHub runs `.github/workflows/ai-review.yml`.
-2. The workflow checks out the **base branch** (the trusted code), not the PR
-   branch. It never runs code from the pull request.
-3. `scripts/ai_review.py` reads the PR title, description and changed files
-   through the GitHub API.
-4. It sends the diff, plus the rules from `AGENTS.md`, to an AI model.
-5. The model returns a short summary and a list of concrete findings
+1. GitHub runs `.github/workflows/ai-review.yml` on a pull request.
+2. `scripts/ai_review.py` reads the PR title, description and changed files
+   through the GitHub API. It does not build or run the application; normal
+   CI does that separately.
+3. It sends the diff, plus the rules from `AGENTS.md`, to an AI model.
+4. The model returns a short summary and a list of concrete findings
    (severity, file, line, what is wrong, how to fix it).
-6. The script posts them as a GitHub review:
+5. The script posts them as a GitHub review:
    - inline comments on lines that exist in the diff;
    - everything else in the review body;
    - `REQUEST_CHANGES` and a failed check when there is a **critical** or
      **high** finding (configurable).
-7. Findings also appear in the Actions run summary.
+6. Findings also appear in the Actions run summary. Fork PRs get a read-only
+   token, so they write findings to the job summary only.
 
 It focuses on real defects: money/ledger bugs, race conditions, idempotency
 holes, auth and security issues, risky migrations, broken contracts, missing
@@ -82,15 +82,20 @@ paths (AGENTS.md §6). The AI review does not approve or merge anything.
 
 ## Security notes
 
-- The workflow uses `pull_request_target` so it can comment on PRs (including
-  fork PRs) even when the PR changes workflow files.
-- It checks out **only the base revision** and runs the script from there.
-  No PR code is checked out, built, or executed.
+- The workflow uses the standard `pull_request` event (not the riskier
+  `pull_request_target`, which public repositories block by default).
+- Same-repo PRs get the write token and repository secrets. Fork PRs
+  automatically get a read-only token and no secrets; the script writes
+  findings to the job summary instead of trying to comment.
+- The workflow only runs `scripts/ai_review.py` to read the diff via the
+  GitHub API; it does not build or execute the application.
 - Only the diff and `AGENTS.md` are sent to the model. No repository secrets
-  are sent to the model.
+  are sent to the model. Prompt-injection text in the PR is treated as data.
 - The GitHub token only has `contents: read`, `pull-requests: write`, and
   `models: read`.
 - The script never auto-merges and never approves a PR.
+- Keep workflow files and branch protections under trusted maintainer control
+  (normal GitHub practice for any CI workflow).
 
 ## Run the script tests locally
 

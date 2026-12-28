@@ -1,12 +1,12 @@
 name: AI Code Review
 
-# Runs on pull requests. `pull_request_target` gives the workflow the base
-# branch's trusted workflow file and token permissions even for fork PRs.
-# IMPORTANT: this workflow NEVER checks out or executes the PR branch. It only
-# reads the diff through the GitHub API, sends it to the model, and posts a
-# review. Do not add steps that run PR code here — CI does that separately.
+# Runs on pull requests. Uses the standard `pull_request` event (not
+# pull_request_target): same-repo PRs get the write token and repository
+# secrets, while fork PRs get a read-only token and no secrets. The script only
+# reads the PR diff through the API, sends it to the model, and posts a review;
+# it never approves or merges.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
 # Cancel superseded reviews when a PR is updated.
@@ -26,10 +26,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout trusted base revision
+      - name: Checkout pull request
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
 
       # Configuration:

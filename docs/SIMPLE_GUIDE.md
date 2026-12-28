@@ -71,8 +71,8 @@ A wallet app for Nigerian Naira (NGN):
     routes critical alerts sooner than warnings. Grafana shows the dashboard.
 16. **Every pull request gets an AI review.** GitHub Actions sends the diff to
     a model with the rules from `AGENTS.md`, posts inline comments, and fails
-    the `ai-review` check when a critical or high issue is found. It never runs
-    pull-request code and never merges. See
+    the `ai-review` check when a critical or high issue is found. It never
+    builds the app or merges anything. See
     [AI_CODE_REVIEW.md](./AI_CODE_REVIEW.md).
 
 ## The money flows (in plain words)

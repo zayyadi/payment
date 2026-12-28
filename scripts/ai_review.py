@@ -840,24 +840,33 @@ def run(env: dict[str, str] | None = None) -> int:
     )
     event = "REQUEST_CHANGES" if blocked else "COMMENT"
     head_sha = (pr.get("head") or {}).get("sha") or ""
+    head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name") or ""
+    can_comment = head_repo == repo and env.get("AI_REVIEW_POST_COMMENT", "true") != "false"
 
-    try:
-        github.post_review(repo, number, head_sha, body, event, inline)
-    except APIError as e:
-        # Inline comments can be rejected (422) if a line is no longer in the
-        # diff, or the token cannot request changes. Retry as a body-only
-        # comment so findings are never lost.
-        if e.status in (403, 422):
-            print(f"review post fallback ({e.status}); posting body-only comment")
-            fallback_body = body
-            if inline:
-                fallback_body += "\n\n### Findings\n" + "\n".join(
-                    f"- `{c['path']}:{c['line']}`\n\n{c['body']}" for c in inline
-                )
-            event = "COMMENT"
-            github.post_review(repo, number, head_sha, fallback_body, event, [])
-        else:
-            raise
+    if can_comment:
+        try:
+            github.post_review(repo, number, head_sha, body, event, inline)
+        except APIError as e:
+            # Inline comments can be rejected (422) if a line is no longer in
+            # the diff, or the token cannot request changes. Retry as a
+            # body-only comment so findings are never lost.
+            if e.status in (403, 422):
+                print(f"review post fallback ({e.status}); posting body-only comment")
+                fallback_body = body
+                if inline:
+                    fallback_body += "\n\n### Findings\n" + "\n".join(
+                        f"- `{c['path']}:{c['line']}`\n\n{c['body']}" for c in inline
+                    )
+                event = "COMMENT"
+                github.post_review(repo, number, head_sha, fallback_body, event, [])
+            else:
+                raise
+    else:
+        print("fork PR or comment posting disabled: writing findings to the job summary only")
+        if inline:
+            body += "\n\n### Findings\n" + "\n".join(
+                f"- `{c['path']}:{c['line']}`\n\n{c['body']}" for c in inline
+            )
 
     write_step_summary(body)
     for f in review["findings"]:
