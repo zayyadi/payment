@@ -73,6 +73,26 @@ Payment approval (ADR 0016):
    - `http://localhost:8080/dev/liveness`: new-phone sign-ins and PIN
      resets waiting for a selfie check, with **Pass** and **Fail** buttons.
 
+## Emulator on the dev server
+
+The dev server has no hardware virtualization, so the emulator is slow: about 8
+minutes to start, then a few seconds per tap. `~/dev-tools/bin/payments-phone-test`
+starts it with a test server (`127.0.0.1:18080`), its own database and a viewer page
+(`127.0.0.1:6080`); add `stop` to stop them. Open both ports through an SSH tunnel:
+
+```bash
+ssh -L 6080:localhost:6080 -L 18080:localhost:18080 <user>@<dev server>
+```
+
+In the app, the server address is `http://10.0.2.2:18080`. Install the pre-compiled
+build, because the debug build takes about 20 seconds per tap:
+
+```bash
+flutter build apk --profile --target-platform android-x64
+adb -s emulator-5580 install -r build/app/outputs/flutter-apk/app-profile.apk
+(cd android && ./gradlew --stop)   # Gradle otherwise keeps 2 GB of memory
+```
+
 ## Build
 
 The toolchain lives in `~/dev-tools`: Flutter 3.50.4, Temurin JDK 17 and the
@@ -108,7 +128,7 @@ per-IP burst.
   and attestation.
 - A release build: it needs a signing key and HTTPS only.
 
-**Untested on a device.** The app compiles, and its API client passed the full
-end-to-end flow against the server. It hasn't run on a phone or emulator yet:
-the build machine has no virtualization. The Keystore code (`SecurityModule.kt`)
-and the fingerprint prompt (`ApprovalPrompt.kt`) are exercised only on a real device.
+**Tested on an emulator, not on a real phone.** On 2026-12-28 signup, PIN setup,
+identity check, top-up and a fingerprint-approved transfer worked on an Android 10
+emulator. Hardware-backed keys, real fingerprint sensors and speed still need a
+real phone.
