@@ -18,14 +18,16 @@ piled up in between.
 | File | Change |
 |---|---|
 | `internal/approvals/store_pg.go` | `tryPIN` counts, checks and records the outcome in one transaction. Replaces `countPINAttempt`, `resetPINAttempts` and `lockPIN`. |
-| `internal/approvals/approvals.go` | `checkPIN` uses it. The 5-try limit and the order in ADR 0016 §4 are unchanged. |
+| `internal/approvals/approvals.go` | `checkPIN` uses it. The 5-try limit and the order in ADR 0016 §4 are unchanged. An attempt finishes even if the client disconnects, so the guess still counts, and gives up after 5 seconds. |
 
 ### How to verify
-`TestParallelCorrectPINsDoNotLock` and `TestPINLifecycle` (`internal/api`, integration).
+`TestParallelCorrectPINsDoNotLock`, `TestDisconnectedPINAttemptIsCounted` and
+`TestPINLifecycle` (`internal/api`, integration).
 
 ### Outstanding
-A waiting attempt holds a database connection. The limit of 10 attempts an hour per
-user bounds this.
+A waiting attempt holds a database connection for up to 5 seconds. The limit of 10
+attempts an hour per user bounds this, but it is kept in memory, so it applies per
+server instance.
 
 ---
 

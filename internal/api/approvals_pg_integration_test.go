@@ -448,7 +448,7 @@ func TestKYCLeavesNoRecoverableHash(t *testing.T) {
 }
 
 // Correct PINs sent at the same moment must not add up to a lockout, on their own
-// or together with a single wrong one.
+// or together with fewer wrong ones than the limit.
 func TestParallelCorrectPINsDoNotLock(t *testing.T) {
 	e := newApEnv(t, approvals.Config{PINOnlyDailyCap: 1_000_000})
 	ngo := e.user(t, "ngozi", false, 1_000_000)
@@ -456,7 +456,7 @@ func TestParallelCorrectPINsDoNotLock(t *testing.T) {
 	status, out := e.do(t, ngo, "POST", "/v1/me/pin", "", `{"pin":"194726"}`, nil)
 	require.Equal(t, http.StatusNoContent, status, out)
 	body := transferBody("bola", 100)
-	for _, wrong := range []int{0, 1} {
+	for _, wrong := range []int{0, 1, 4} {
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		results := map[string]int{}
@@ -484,4 +484,45 @@ func TestParallelCorrectPINsDoNotLock(t *testing.T) {
 		assert.Equal(t, want, normalise(results))
 	}
 	assert.Zero(t, e.count(t, `SELECT count(*) FROM users WHERE pin_locked_at IS NOT NULL`))
+}
+
+// Hanging up while a PIN is being checked must not make the guess free.
+func TestDisconnectedPINAttemptIsCounted(t *testing.T) {
+	e := newApEnv(t, approvals.Config{PINOnlyDailyCap: 1_000_000})
+	ngo := e.user(t, "ngozi", false, 1_000_000)
+	e.user(t, "bola", true, 0)
+	status, out := e.do(t, ngo, "POST", "/v1/me/pin", "", `{"pin":"194726"}`, nil)
+	require.Equal(t, http.StatusNoContent, status, out)
+	body := transferBody("bola", 100)
+	h := pin(t, ngo, e.challenge(t, ngo, "TRANSFER", "hang-up-0001", body), "111222")
+
+	// Hold the user's row so the attempt is certain to be in progress.
+	tx, err := e.pool.Begin()
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec(`SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE`, ngo.id)
+	require.NoError(t, err)
+
+	ctx, hangUp := context.WithCancel(context.Background())
+	defer hangUp()
+	caller := *e
+	caller.itServer = &itServer{inbox: e.inbox, h: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.h.ServeHTTP(w, r.WithContext(ctx))
+	})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		caller.do(t, ngo, "POST", "/v1/transfers", "hang-up-0001", body, h)
+	}()
+	require.Eventually(t, func() bool {
+		return e.count(t, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'`) > 0
+	}, 4*time.Second, 20*time.Millisecond)
+	hangUp()
+	select {
+	case <-done:
+	case <-time.After(300 * time.Millisecond):
+	}
+	require.NoError(t, tx.Commit())
+	<-done
+	assert.Equal(t, 1, e.count(t, `SELECT pin_failed_attempts FROM users WHERE id = $1`, ngo.id))
 }

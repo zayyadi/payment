@@ -515,11 +515,19 @@ func (s *Service) ChangePIN(ctx context.Context, userID, deviceID, idemKey, newP
 	return s.store.changePIN(ctx, auth, deviceID, hash, s.now())
 }
 
+// pinAttemptTimeout bounds how long an attempt can wait for its turn and hold a
+// database connection.
+const pinAttemptTimeout = 5 * time.Second
+
 // checkPIN checks a PIN and locks it after MaxPINAttempts wrong tries.
 func (s *Service) checkPIN(ctx context.Context, userID, deviceID, pin string) error {
 	if s.cfg.PINLimiter != nil && !s.cfg.PINLimiter.Allow(userID) {
 		return ErrRateLimited
 	}
+	// Finish the attempt even if the caller hangs up: a cancelled transaction
+	// would roll the count back and make the guess free.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pinAttemptTimeout)
+	defer cancel()
 	return s.store.tryPIN(ctx, userID, deviceID, s.now(), func(hash string) error {
 		return identity.VerifyPassword(hash, pin)
 	})
