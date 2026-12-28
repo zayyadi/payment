@@ -12,10 +12,9 @@ import (
 
 func newTestLedger() (*Ledger, *MemoryStore) {
 	store := NewMemoryStore()
-	var seq int
+	var seq atomic.Int64 // some tests post from several goroutines
 	l := New(store, WithIDGenerator(func() string {
-		seq++
-		return fmt.Sprintf("txn_%d", seq)
+		return fmt.Sprintf("txn_%d", seq.Add(1))
 	}))
 	return l, store
 }
